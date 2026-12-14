@@ -46,6 +46,19 @@
   tbody td { padding: 8px 14px; border-bottom: 1px solid var(--light); white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
   .preview-note { font-size: 0.68rem; color: var(--mid); margin-bottom: 16px; font-style: italic; }
   footer { margin-top: 60px; border-top: 1px solid var(--light); padding-top: 16px; font-size: 0.65rem; color: var(--mid); letter-spacing: 0.06em; text-transform: uppercase; }
+  .status-warn { color: #b7791f; }
+  #checks { display: none; background: white; border: 1px solid var(--light); padding: 16px 20px; margin-bottom: 8px; border-radius: 2px; font-size: 0.7rem; line-height: 1.8; }
+  #checks strong { display: block; font-size: 0.65rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mid); margin-bottom: 6px; }
+  #checks ul { list-style: none; padding: 0; }
+  .chk-ok::before { content: '\2713  '; color: var(--green); }
+  .chk-warn::before { content: '?  '; color: #b7791f; }
+  .chk-bad::before { content: '\2717  '; color: var(--accent); }
+  .chk-bad { color: var(--accent); }
+  #warnList { display: none; margin-top: 12px; color: #b7791f; }
+  #warnList li::before { content: '\26A0  '; }
+  .reasons { background: white; border: 1px solid var(--light); padding: 14px 20px; margin-bottom: 24px; font-size: 0.7rem; line-height: 1.8; border-radius: 2px; }
+  .reasons strong { display: block; font-size: 0.65rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--mid); margin-bottom: 4px; }
+  .reasons ul { list-style: none; padding: 0; }
 </style>
 </head>
 <body>
@@ -63,6 +76,7 @@
       <li>Excludes anyone with no Member Number, or number outside 21700000-32500000</li>
       <li>Excludes @theapsca.org and @ksensetech.com email addresses</li>
       <li>Excludes anyone whose Membership Status is not "In Good Standing" or "Inactive"</li>
+      <li>Same email listed twice: kept once</li>
     </ul>
   </div>
 
@@ -84,6 +98,12 @@
   <button class="btn" id="processBtn" disabled>Process File</button>
   <div id="status"></div>
 
+  <div id="checks">
+    <strong>Columns read from your file</strong>
+    <ul id="colList"></ul>
+    <ul id="warnList"></ul>
+  </div>
+
   <div id="results">
     <div class="results-header">
       <span class="results-title">Results</span>
@@ -94,6 +114,7 @@
       <div class="stat"><span class="stat-num green" id="statKept">-</span><span class="stat-label">Contacts kept</span></div>
       <div class="stat"><span class="stat-num red" id="statRemoved">-</span><span class="stat-label">Excluded</span></div>
     </div>
+    <div class="reasons"><strong>Why rows were excluded</strong><ul id="reasonList"></ul></div>
     <p class="preview-note">Showing first 10 rows preview</p>
     <div class="preview-table-wrap">
       <table>
@@ -121,6 +142,7 @@
   var resultsEl   = document.getElementById('results');
   var previewBody = document.getElementById('previewBody');
   var downloadBtn = document.getElementById('downloadBtn');
+  var checksEl    = document.getElementById('checks');
 
   dropZone.addEventListener('click', function() { fileInput.click(); });
   dropZone.addEventListener('dragover', function(e) { e.preventDefault(); dropZone.classList.add('drag-over'); });
@@ -135,20 +157,25 @@
   });
 
   function setFileReady(name) {
-    dropZone.querySelector('p').innerHTML = '<strong>' + name + '</strong>ready to process';
+    var p = dropZone.querySelector('p');
+    p.innerHTML = '';
+    var s = document.createElement('strong'); s.textContent = name;
+    p.appendChild(s); p.appendChild(document.createTextNode('ready to process'));
     processBtn.disabled = false;
     statusEl.textContent = '';
     resultsEl.style.display = 'none';
+    checksEl.style.display = 'none';
     parsedOutput = [];
   }
 
   processBtn.addEventListener('click', function() {
     if (!rawFile) return;
     var r = new FileReader();
-    r.onload = function(e) { processCSV(e.target.result); };
+    r.onload = function(e) { render(cleanFile(e.target.result)); };
     r.readAsText(rawFile, 'utf-8');
   });
 
+  // CORE START
   function parseCSV(text) {
     var rows = [], fields = [], cur = '', inQ = false;
     for (var i = 0; i < text.length; i++) {
@@ -170,77 +197,163 @@
         cur += c;
       }
     }
-    if (cur !== '' || fields.length) { fields.push(cur); if (fields.some(function(f){return f!=='';})) rows.push(fields); }
+    if (cur !== '' || fields.length) {
+      fields.push(cur);
+      if (fields.some(function(f){return f!=='';})) rows.push(fields);
+    }
     return rows;
   }
 
   function clean(s) { return (s||'').replace(/<br\s*\/?>/gi,' ').replace(/&amp;/g,'&').trim(); }
 
-  function processCSV(text) {
-    text = text.replace(/^\uFEFF/,'');
+  // Find a column: exact header match first, then "header contains". Returns {idx, header, how}.
+  function findCol(hdrs, exactNames, containsNames) {
+    var lower = hdrs.map(function(h){ return h.toLowerCase(); });
+    for (var a=0; a<exactNames.length; a++) {
+      var k = lower.indexOf(exactNames[a].toLowerCase());
+      if (k !== -1) return { idx:k, header:hdrs[k], how:'exact' };
+    }
+    for (var b=0; b<containsNames.length; b++) {
+      for (var i=0; i<lower.length; i++) {
+        if (lower[i].indexOf(containsNames[b].toLowerCase()) !== -1) return { idx:i, header:hdrs[i], how:'contains' };
+      }
+    }
+    return { idx:-1, header:'', how:'missing' };
+  }
+
+  var EXCLUDED_DOMAINS = ['theapsca.org', 'ksensetech.com'];
+  var MEM_MIN = 21700000, MEM_MAX = 32500000;
+  var OUTPUT_HEADERS = ['Email Address','First Name','Last Name','APSCA Auditor Level','Member Number','Exam Attempt','Country of Residence'];
+
+  function cleanFile(text) {
+    text = text.replace(/^﻿/,'');
     var allRows = parseCSV(text);
-    if (allRows.length < 2) { setStatus('File appears empty or invalid.','err'); return; }
+    if (allRows.length < 2) return { error:'File appears empty or invalid.' };
 
     var hdrs = allRows[0].map(clean);
-    function col(name) {
-      for (var i=0;i<hdrs.length;i++) if (hdrs[i].toLowerCase().indexOf(name.toLowerCase())!==-1) return i;
-      return -1;
+    var cols = {
+      'First name':        findCol(hdrs, ['First Name', 'Name: First', 'First'], ['First']),
+      'Last name':         findCol(hdrs, ['Last Name', 'Name: Last', 'Last'], ['Last']),
+      'Preferred email':   findCol(hdrs, ['Preferred Email', 'Preferred Contact Email'], ['Preferred Email', 'Preferred Contact']),
+      'Login email':       findCol(hdrs, ['Login Email'], ['Login Email']),
+      'Country':           findCol(hdrs, ['Country of Residence', 'Country'], ['Country of Residence', 'Country']),
+      'Member number':     findCol(hdrs, ['Mem #', 'Member Number', 'Member #'], ['Mem #', 'Member Number']),
+      'Auditor level':     findCol(hdrs, ['APSCA Auditor Level', 'Auditor Level'], ['Auditor Level', 'Auditor']),
+      'Exam attempt':      findCol(hdrs, ['Exam Attempt'], ['Exam Attempt']),
+      'Membership status': findCol(hdrs, ['APSCA Membership Status', 'APSCA Membership', 'Membership Status'], ['APSCA Membership', 'Membership Status'])
+    };
+    var warnings = [];
+    var missing = [];
+    Object.keys(cols).forEach(function(k){ if (cols[k].idx === -1) missing.push(k); });
+    var missingRequired = missing.filter(function(k){ return ['Member number', 'Membership status'].indexOf(k) !== -1; });
+    if (cols['Preferred email'].idx === -1 && cols['Login email'].idx === -1) missingRequired.push('Preferred email or Login email');
+    if (missingRequired.length) {
+      return { error:'Stopped: the file has no column for ' + missingRequired.join(', ') + '. Check you exported the right Knack table.', cols:cols, warnings:warnings };
     }
+    missing.forEach(function(k){ warnings.push('No column found for "' + k + '". That field will be blank in the output.'); });
 
-    var iFirst=col('First'), iLast=col('Last'), iLogin=col('Login Email'), iPref=col('Preferred Email');
-    var iCountry=col('Country'), iMemNum=col('Mem #'), iLevel=col('Auditor'), iExam=col('Exam Attempt'), iStatus=col('APSCA Membership');
-
-    var excluded=['theapsca.org','ksensetech.com'];
-    var total=0, kept=0, removed=0;
-    parsedOutput=[];
+    var reasons = {
+      'No member number': 0,
+      'Member number below 21700000': 0,
+      'Member number above 32500000': 0,
+      'No email address': 0,
+      'APSCA or Ksense email': 0,
+      'Status not In Good Standing or Inactive': 0,
+      'Duplicate email (first kept)': 0
+    };
+    var total=0, out=[], seen={};
 
     for (var i=1; i<allRows.length; i++) {
       var row=allRows[i]; total++;
-      function get(idx){ return (idx>=0&&idx<row.length)?row[idx].trim():''; }
-      var email = get(iPref)||get(iLogin);
-      var memRaw = get(iMemNum).replace(/[^0-9]/g,'');
+      var get = function(key){ var idx=cols[key].idx; return (idx>=0&&idx<row.length)?clean(row[idx]):''; };
+
+      var memRaw = get('Member number').replace(/[^0-9]/g,'');
       var memNum = parseInt(memRaw,10);
-      if (!memRaw||isNaN(memNum)||memNum<21700000||memNum>32500000){removed++;continue;}
-      if (!email){removed++;continue;}
-      var domain=email.indexOf('@')!==-1?email.split('@')[1].toLowerCase():'';
-      if (excluded.indexOf(domain)!==-1){removed++;continue;}
-      var status=clean(get(iStatus)).toLowerCase();
-      if (status!=='in good standing'&&status!=='inactive'){removed++;continue;}
-      kept++;
-      parsedOutput.push({
-        'Email Address':email, 'First Name':get(iFirst), 'Last Name':get(iLast),
-        'APSCA Auditor Level':clean(get(iLevel)), 'Member Number':memRaw,
-        'Exam Attempt':get(iExam), 'Country of Residence':clean(get(iCountry))
+      if (!memRaw || isNaN(memNum)) {reasons['No member number']++;continue;}
+      if (memNum < MEM_MIN) {reasons['Member number below 21700000']++;continue;}
+      if (memNum > MEM_MAX) {reasons['Member number above 32500000']++;continue;}
+
+      var email = get('Preferred email') || get('Login email');
+      if (!email || email.indexOf('@')===-1) {reasons['No email address']++;continue;}
+      var domain=email.split('@').pop().toLowerCase();
+      if (EXCLUDED_DOMAINS.indexOf(domain)!==-1){reasons['APSCA or Ksense email']++;continue;}
+
+      var status=get('Membership status').toLowerCase();
+      if (status!=='in good standing'&&status!=='inactive'){reasons['Status not In Good Standing or Inactive']++;continue;}
+
+      var key=email.toLowerCase();
+      if (seen[key]) {reasons['Duplicate email (first kept)']++;continue;}
+      seen[key]=true;
+
+      out.push({
+        'Email Address':email, 'First Name':get('First name'), 'Last Name':get('Last name'),
+        'APSCA Auditor Level':get('Auditor level'), 'Member Number':memRaw,
+        'Exam Attempt':get('Exam attempt'), 'Country of Residence':get('Country')
       });
     }
+    if (reasons['Member number above 32500000']) {
+      warnings.push(reasons['Member number above 32500000'] + ' auditor(s) have a member number above 32500000 and were left out. If these are real new members, the upper limit in the tool needs raising.');
+    }
 
-    document.getElementById('statTotal').textContent=total;
-    document.getElementById('statKept').textContent=kept;
-    document.getElementById('statRemoved').textContent=removed;
+    var excluded = 0; Object.keys(reasons).forEach(function(k){ excluded += reasons[k]; });
+    return { total:total, kept:out.length, excluded:excluded, reasons:reasons, rows:out, cols:cols, warnings:warnings };
+  }
+  // CORE END
+
+  function render(res) {
+    renderChecks(res);
+    if (res.error) { resultsEl.style.display='none'; parsedOutput=[]; setStatus(res.error,'err'); return; }
+    parsedOutput = res.rows;
+    document.getElementById('statTotal').textContent=res.total;
+    document.getElementById('statKept').textContent=res.kept;
+    document.getElementById('statRemoved').textContent=res.excluded;
+
+    var rb = document.getElementById('reasonList'); rb.innerHTML='';
+    Object.keys(res.reasons).forEach(function(k){
+      if (!res.reasons[k]) return;
+      var li=document.createElement('li'); li.textContent=k+': '+res.reasons[k]; rb.appendChild(li);
+    });
+    if (!rb.children.length) { var li=document.createElement('li'); li.textContent='Nothing excluded.'; rb.appendChild(li); }
 
     previewBody.innerHTML='';
-    var cols=['Email Address','First Name','Last Name','APSCA Auditor Level','Member Number','Exam Attempt','Country of Residence'];
     parsedOutput.slice(0,10).forEach(function(r){
       var tr=document.createElement('tr');
-      tr.innerHTML=cols.map(function(c){var v=r[c]||'';return '<td title="'+v+'">'+v+'</td>';}).join('');
+      OUTPUT_HEADERS.forEach(function(h){ var td=document.createElement('td'); td.textContent=r[h]||''; td.title=r[h]||''; tr.appendChild(td); });
       previewBody.appendChild(tr);
     });
     resultsEl.style.display='block';
-    setStatus('Done! '+kept+' contacts ready for MailChimp.','ok');
+    setStatus('Done! '+res.kept+' contacts ready for MailChimp.' + (res.warnings.length ? ' Check the warnings above before you import.' : ''), res.warnings.length ? 'warn' : 'ok');
+  }
+
+  function renderChecks(res) {
+    var list = document.getElementById('colList'); list.innerHTML='';
+    if (res.cols) {
+      Object.keys(res.cols).forEach(function(k){
+        var c=res.cols[k], li=document.createElement('li');
+        li.className = c.how==='missing' ? 'chk-bad' : (c.how==='exact' ? 'chk-ok' : 'chk-warn');
+        li.textContent = k + ' ← ' + (c.how==='missing' ? 'NOT FOUND' : '"' + c.header + '"' + (c.how==='position' ? ' (by position)' : ''));
+        list.appendChild(li);
+      });
+    }
+    var wl = document.getElementById('warnList'); wl.innerHTML='';
+    (res.warnings||[]).forEach(function(w){ var li=document.createElement('li'); li.textContent=w; wl.appendChild(li); });
+    wl.style.display = (res.warnings&&res.warnings.length) ? 'block' : 'none';
+    checksEl.style.display = res.cols ? 'block' : 'none';
   }
 
   downloadBtn.addEventListener('click', function() {
     if (!parsedOutput.length) return;
-    var hdrs=['Email Address','First Name','Last Name','APSCA Auditor Level','Member Number','Exam Attempt','Country of Residence'];
     function esc(v){return '"'+(v||'').replace(/"/g,'""')+'"';}
-    var csv=[hdrs.map(esc).join(',')].concat(parsedOutput.map(function(r){return hdrs.map(function(h){return esc(r[h]);}).join(',');})).join('\r\n');
+    var csv=[OUTPUT_HEADERS.map(esc).join(',')].concat(
+      parsedOutput.map(function(r){return OUTPUT_HEADERS.map(function(h){return esc(r[h]);}).join(',');})
+    ).join('\r\n');
     var label=document.getElementById('fileNameInput').value.trim();
     var filename=(label?dateStr+' '+label:dateStr+' mailchimp-auditors')+'.csv';
     var blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
     var url=URL.createObjectURL(blob);
     var a=document.createElement('a');
     a.href=url; a.download=filename; a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
   });
 
   function setStatus(msg,type){ statusEl.className='status-'+type; statusEl.textContent=msg; }
