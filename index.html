@@ -292,7 +292,7 @@
       });
     }
     if (reasons['Member number above 32500000']) {
-      warnings.push(reasons['Member number above 32500000'] + ' auditor(s) have a member number above 32500000 and were left out. If these are real new members, the upper limit in the tool needs raising.');
+      warnings.push(reasons['Member number above 32500000'] + ' auditor(s) have a member number above 32500000 and were left out of this file. Do not use this file. Clean the auditor list by hand instead (see the Team Hub article).');
     }
 
     var excluded = 0; Object.keys(reasons).forEach(function(k){ excluded += reasons[k]; });
