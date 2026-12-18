@@ -232,12 +232,12 @@
 
     var hdrs = allRows[0].map(clean);
     var cols = {
-      'First name':        findCol(hdrs, ['First Name', 'Name: First', 'First'], ['First']),
-      'Last name':         findCol(hdrs, ['Last Name', 'Name: Last', 'Last'], ['Last']),
-      'Preferred email':   findCol(hdrs, ['Preferred Email', 'Preferred Contact Email'], ['Preferred Email', 'Preferred Contact']),
+      'First name':        findCol(hdrs, ['Name: First', 'First Name', 'First'], ['First']),
+      'Last name':         findCol(hdrs, ['Name: Last', 'Last Name', 'Last'], ['Last']),
+      'Preferred email':   findCol(hdrs, ['Preferred Email for Communications', 'Preferred Email', 'Preferred Contact Email'], ['Preferred Email', 'Preferred Contact']),
       'Login email':       findCol(hdrs, ['Login Email'], ['Login Email']),
       'Country':           findCol(hdrs, ['Country of Residence', 'Country'], ['Country of Residence', 'Country']),
-      'Member number':     findCol(hdrs, ['Mem #', 'Member Number', 'Member #'], ['Mem #', 'Member Number']),
+      'Member number':     findCol(hdrs, ['APSCA Mem #', 'Mem #', 'Member Number', 'Member #'], ['Mem #', 'Member Number']),
       'Auditor level':     findCol(hdrs, ['APSCA Auditor Level', 'Auditor Level'], ['Auditor Level', 'Auditor']),
       'Exam attempt':      findCol(hdrs, ['Exam Attempt'], ['Exam Attempt']),
       'Membership status': findCol(hdrs, ['APSCA Membership Status', 'APSCA Membership', 'Membership Status'], ['APSCA Membership', 'Membership Status'])
@@ -254,14 +254,14 @@
 
     var reasons = {
       'No member number': 0,
-      'Member number below 21700000': 0,
-      'Member number above 32500000': 0,
       'No email address': 0,
       'APSCA or Ksense email': 0,
       'Status not In Good Standing or Inactive': 0,
+      'Member number below 21700000': 0,
+      'Member number above 32500000': 0,
       'Duplicate email (first kept)': 0
     };
-    var total=0, out=[], seen={};
+    var total=0, out=[], seen={}, highMembers=[];
 
     for (var i=1; i<allRows.length; i++) {
       var row=allRows[i]; total++;
@@ -270,8 +270,6 @@
       var memRaw = get('Member number').replace(/[^0-9]/g,'');
       var memNum = parseInt(memRaw,10);
       if (!memRaw || isNaN(memNum)) {reasons['No member number']++;continue;}
-      if (memNum < MEM_MIN) {reasons['Member number below 21700000']++;continue;}
-      if (memNum > MEM_MAX) {reasons['Member number above 32500000']++;continue;}
 
       var email = get('Preferred email') || get('Login email');
       if (!email || email.indexOf('@')===-1) {reasons['No email address']++;continue;}
@@ -280,6 +278,10 @@
 
       var status=get('Membership status').toLowerCase();
       if (status!=='in good standing'&&status!=='inactive'){reasons['Status not In Good Standing or Inactive']++;continue;}
+
+      // Range check comes after the other rules, so test and lapsed records never trigger the warning.
+      if (memNum < MEM_MIN) {reasons['Member number below 21700000']++;continue;}
+      if (memNum > MEM_MAX) {reasons['Member number above 32500000']++; highMembers.push(memRaw + ' ' + email);continue;}
 
       var key=email.toLowerCase();
       if (seen[key]) {reasons['Duplicate email (first kept)']++;continue;}
@@ -291,8 +293,8 @@
         'Exam Attempt':get('Exam attempt'), 'Country of Residence':get('Country')
       });
     }
-    if (reasons['Member number above 32500000']) {
-      warnings.push(reasons['Member number above 32500000'] + ' auditor(s) have a member number above 32500000 and were left out of this file. Do not use this file. Clean the auditor list by hand instead (see the Team Hub article).');
+    if (highMembers.length) {
+      warnings.push(highMembers.length + ' current member(s) have a member number above 32500000, so they are not in this file: ' + highMembers.slice(0,10).join(', ') + (highMembers.length>10?' and more':'') + '. The rest of the file is fine to import. If these are real auditors, add them in Mailchimp by hand after you import.');
     }
 
     var excluded = 0; Object.keys(reasons).forEach(function(k){ excluded += reasons[k]; });
@@ -330,7 +332,7 @@
     if (res.cols) {
       Object.keys(res.cols).forEach(function(k){
         var c=res.cols[k], li=document.createElement('li');
-        li.className = c.how==='missing' ? 'chk-bad' : (c.how==='exact' ? 'chk-ok' : 'chk-warn');
+        li.className = c.how==='missing' ? 'chk-bad' : (c.how==='position' ? 'chk-warn' : 'chk-ok');
         li.textContent = k + ' ← ' + (c.how==='missing' ? 'NOT FOUND' : '"' + c.header + '"' + (c.how==='position' ? ' (by position)' : ''));
         list.appendChild(li);
       });
